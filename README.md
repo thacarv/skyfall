@@ -25,7 +25,9 @@ python -m venv .venv
 copy .env.example .env
 ```
 
-Edite o `.env` com o IP do seu servidor Ollama (`http://192.168.0.62:11434`), sua `SKYFALL_GEMINI_API_KEY` (opcional) e a pasta `SKYFALL_NOTES_DIR` (ex.: `\\servidor\notas` ou `./notes`).
+Edite o `.env` com o IP do seu servidor Ollama (`http://192.168.0.62:11434`), sua `SKYFALL_GEMINI_API_KEY` (opcional) e as pastas `SKYFALL_NOTES_DIR` / `SKYFALL_ASSETS_DIR`.
+
+> **Guia completo do servidor:** veja [SERVER_SYNC.md](SERVER_SYNC.md) para configurar Samba/Syncthing com o `home-hub` (`~/data/home-hub/...`), Ollama na RTX 2060 6 GB e a ponte WebSocket com o `macbot_server`.
 
 ## Comandos principais
 
