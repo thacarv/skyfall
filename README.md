@@ -1,0 +1,53 @@
+# Skyfall — Copiloto Visual, Secretária & Ações Seguras (Windows + LAN)
+
+Copiloto visual sob demanda para Windows integrado ao ecossistema **Ollama (VLM local)** + **Gemini API (BYOK)** + **`macbot_server` / `home-hub`**.
+
+## Recursos incluídos
+
+- **Captura sob demanda (`skyfall/capture.py`):** captura 1 screenshot da tela ou janela em foco (`mss` + DPI awareness via Win32) com redimensionamento automático (ex.: `1280px` para Ollama local em GPU de 6 GB VRAM e até `1920px` para Gemini).
+- **Privacidade (`skyfall/privacy.py`):** bloqueia captura automaticamente se o título ou processo da janela ativa estiver na *blocklist* (gerenciadores de senha, abas privadas, bancos).
+- **Roteador Multimodal Híbrido (`skyfall/router.py`):**
+  - `auto`: prioriza o **Ollama VLM local** (`qwen3-vl:2b` com `keep_alive: 0` para não disputar VRAM com o `qwen2.5:7b` na RTX 2060 6 GB) e escala automaticamente para o **Gemini API** quando há falha, pedido de análise fina (ex.: perspectiva/desenho) ou sinalização do modelo local.
+  - `local`: força apenas Ollama local.
+  - `cloud`: força Gemini API.
+- **Modo Secretária (`skyfall/notes.py`):** salva o screenshot em `notes/assets/` e cria nota Markdown com frontmatter YAML (`created_at`, `source`, `provider`, `model`, `active_window`, `process_name`, `tags`, `screenshot`) pronta para `home-hub` ou Obsidian.
+- **Ações Seguras no PC (`skyfall/actions.py`):**
+  - **Nível 1 (Ferramentas seguras):** `copy_to_clipboard`, `open_url` (somente `http`/`https`), `open_path` (somente diretórios liberados em `SKYFALL_ALLOWED_OPEN_PATHS`).
+  - **Nível 2 (Controle de UI via Win32 `SendInput`, opt-in):** `click`, `scroll`, `type_text`, `hotkey` com `SKYFALL_ALLOW_UI_ACTIONS=true` e modos `off | confirm | live` + parada de emergência (**`Esc` 2x** em até 1 segundo).
+- **Ponte LAN (`skyfall/bridge.py`):** cliente WebSocket com token (`SKYFALL_SERVER_TOKEN`) para responder pedidos de screenshot / extração focada vindos do `macbot_server`.
+- **Bandeja do Windows (`skyfall/tray.py`):** ícone na bandeja + atalho global (`Ctrl+Alt+S`) + janela rápida de prompt, gravação de voz opcional e confirmação de ações.
+
+## Instalação rápida
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+copy .env.example .env
+```
+
+Edite o `.env` com o IP do seu servidor Ollama (`http://192.168.0.62:11434`), sua `SKYFALL_GEMINI_API_KEY` (opcional) e a pasta `SKYFALL_NOTES_DIR` (ex.: `\\servidor\notas` ou `./notes`).
+
+## Comandos principais
+
+```powershell
+# Checar ambiente, Ollama, janela em foco e pasta de notas
+.\.venv\Scripts\python.exe -m skyfall.cli doctor
+
+# Analisar a tela atual
+.\.venv\Scripts\python.exe -m skyfall.cli ask "O que é esse erro?"
+
+# Capturar e salvar nota Markdown + print na pasta da secretária
+.\.venv\Scripts\python.exe -m skyfall.cli note "Anota esse código e cria tarefas"
+
+# Iniciar na bandeja do Windows (com atalho global Ctrl+Alt+S)
+.\.venv\Scripts\python.exe -m skyfall.cli tray
+
+# Rodar apenas o cliente WebSocket para o macbot_server
+.\.venv\Scripts\python.exe -m skyfall.cli bridge-listen
+```
+
+## Testes
+
+```powershell
+.\.venv\Scripts\pytest.exe -v
+```

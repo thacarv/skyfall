@@ -1,0 +1,347 @@
+"""Windows API helpers via ctypes (with safe non-Windows fallbacks for tests)."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import time
+from dataclasses import dataclass
+
+import psutil
+
+IS_WINDOWS = sys.platform == "win32"
+
+
+@dataclass(frozen=True)
+class ForegroundWindowInfo:
+    """Metadata and screen bounding box of the foreground window."""
+
+    title: str
+    process_name: str
+    rect: tuple[int, int, int, int] | None
+
+
+def set_dpi_aware() -> None:
+    """Enable per-monitor DPI awareness so coordinates match physical pixels."""
+    if not IS_WINDOWS:
+        return
+    user32 = ctypes.windll.user32
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def get_foreground_window_info() -> ForegroundWindowInfo:
+    """Return title, process name, and bounding rect of the active Windows window."""
+    if not IS_WINDOWS:
+        return ForegroundWindowInfo(title="", process_name="", rect=None)
+
+    set_dpi_aware()
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return ForegroundWindowInfo(title="", process_name="", rect=None)
+
+    length = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    title = buf.value or ""
+
+    pid = ctypes.c_ulong()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    process_name = ""
+    if pid.value:
+        try:
+            process_name = psutil.Process(pid.value).name()
+        except Exception:
+            process_name = ""
+
+    class _RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_long),
+            ("top", ctypes.c_long),
+            ("right", ctypes.c_long),
+            ("bottom", ctypes.c_long),
+        ]
+
+    rect_struct = _RECT()
+    rect: tuple[int, int, int, int] | None = None
+    if user32.GetWindowRect(hwnd, ctypes.byref(rect_struct)):
+        if rect_struct.right > rect_struct.left and rect_struct.bottom > rect_struct.top:
+            rect = (rect_struct.left, rect_struct.top, rect_struct.right, rect_struct.bottom)
+
+    return ForegroundWindowInfo(title=title, process_name=process_name, rect=rect)
+
+
+def copy_to_clipboard(text: str) -> None:
+    """Copy Unicode text into the Windows clipboard."""
+    if not IS_WINDOWS:
+        raise RuntimeError("Clipboard copy via Win32 is only available on Windows.")
+
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+
+    data = text.encode("utf-16-le") + b"\x00\x00"
+    h_mem = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    if not h_mem:
+        raise OSError("GlobalAlloc failed")
+
+    ptr = kernel32.GlobalLock(h_mem)
+    if not ptr:
+        raise OSError("GlobalLock failed")
+    try:
+        ctypes.memmove(ptr, data, len(data))
+    finally:
+        kernel32.GlobalUnlock(h_mem)
+
+    if not user32.OpenClipboard(None):
+        raise OSError("OpenClipboard failed")
+    try:
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(CF_UNICODETEXT, h_mem):
+            raise OSError("SetClipboardData failed")
+    finally:
+        user32.CloseClipboard()
+
+
+# --- SendInput structs for safe opt-in UI control ---
+
+_INPUT_MOUSE = 0
+_INPUT_KEYBOARD = 1
+_MOUSEEVENTF_MOVE = 0x0001
+_MOUSEEVENTF_LEFTDOWN = 0x0002
+_MOUSEEVENTF_LEFTUP = 0x0004
+_MOUSEEVENTF_RIGHTDOWN = 0x0008
+_MOUSEEVENTF_RIGHTUP = 0x0010
+_MOUSEEVENTF_WHEEL = 0x0800
+_MOUSEEVENTF_ABSOLUTE = 0x8000
+_MOUSEEVENTF_VIRTUALDESK = 0x4000
+
+_KEYEVENTF_KEYUP = 0x0002
+_KEYEVENTF_UNICODE = 0x0004
+
+_VK_MAP: dict[str, int] = {
+    "ctrl": 0x11,
+    "control": 0x11,
+    "alt": 0x12,
+    "shift": 0x10,
+    "win": 0x5B,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "tab": 0x09,
+    "space": 0x20,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+}
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_long),
+        ("dy", ctypes.c_long),
+        ("mouseData", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", ctypes.c_ulong),
+        ("wParamL", ctypes.c_ushort),
+        ("wParamH", ctypes.c_ushort),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", _MOUSEINPUT),
+        ("ki", _KEYBDINPUT),
+        ("hi", _HARDWAREINPUT),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_ulong),
+        ("union", _INPUT_UNION),
+    ]
+
+
+def _send_inputs(inputs: list[_INPUT]) -> None:
+    if not IS_WINDOWS:
+        raise RuntimeError("SendInput is only available on Windows.")
+    arr = (_INPUT * len(inputs))(*inputs)
+    sent = ctypes.windll.user32.SendInput(len(inputs), arr, ctypes.sizeof(_INPUT))
+    if sent != len(inputs):
+        raise OSError(f"SendInput sent {sent}/{len(inputs)} events")
+
+
+def _to_virtual_desktop_coords(x: int, y: int) -> tuple[int, int]:
+    user32 = ctypes.windll.user32
+    vx = user32.GetSystemMetrics(76)  # SM_XVIRTUALSCREEN
+    vy = user32.GetSystemMetrics(77)  # SM_YVIRTUALSCREEN
+    vw = max(1, user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+    vh = max(1, user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+    norm_x = int(((x - vx) * 65535) / max(1, vw - 1))
+    norm_y = int(((y - vy) * 65535) / max(1, vh - 1))
+    return max(0, min(65535, norm_x)), max(0, min(65535, norm_y))
+
+
+def send_click(x: int, y: int, button: str = "left", clicks: int = 1) -> None:
+    """Move cursor to physical screen coordinates (x, y) and click."""
+    if not IS_WINDOWS:
+        raise RuntimeError("send_click is only available on Windows.")
+    set_dpi_aware()
+    nx, ny = _to_virtual_desktop_coords(x, y)
+    down_flag = _MOUSEEVENTF_RIGHTDOWN if button == "right" else _MOUSEEVENTF_LEFTDOWN
+    up_flag = _MOUSEEVENTF_RIGHTUP if button == "right" else _MOUSEEVENTF_LEFTUP
+
+    events: list[_INPUT] = [
+        _INPUT(
+            type=_INPUT_MOUSE,
+            union=_INPUT_UNION(
+                mi=_MOUSEINPUT(
+                    dx=nx,
+                    dy=ny,
+                    mouseData=0,
+                    dwFlags=_MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK,
+                    time=0,
+                    dwExtraInfo=None,
+                )
+            ),
+        )
+    ]
+    for _ in range(max(1, clicks)):
+        events.append(
+            _INPUT(
+                type=_INPUT_MOUSE,
+                union=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, down_flag, 0, None)),
+            )
+        )
+        events.append(
+            _INPUT(
+                type=_INPUT_MOUSE,
+                union=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, up_flag, 0, None)),
+            )
+        )
+    _send_inputs(events)
+
+
+def send_scroll(clicks: int) -> None:
+    """Scroll vertically (positive = up, negative = down)."""
+    if not IS_WINDOWS:
+        raise RuntimeError("send_scroll is only available on Windows.")
+    WHEEL_DELTA = 120
+    delta = ctypes.c_ulong(int(clicks * WHEEL_DELTA) & 0xFFFFFFFF).value
+    _send_inputs(
+        [
+            _INPUT(
+                type=_INPUT_MOUSE,
+                union=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, delta, _MOUSEEVENTF_WHEEL, 0, None)),
+            )
+        ]
+    )
+
+
+def send_text(text: str) -> None:
+    """Type Unicode text into the focused window using KEYEVENTF_UNICODE."""
+    if not IS_WINDOWS:
+        raise RuntimeError("send_text is only available on Windows.")
+    events: list[_INPUT] = []
+    for ch in text:
+        code = ord(ch)
+        events.append(
+            _INPUT(
+                type=_INPUT_KEYBOARD,
+                union=_INPUT_UNION(
+                    ki=_KEYBDINPUT(wVk=0, wScan=code, dwFlags=_KEYEVENTF_UNICODE, time=0, dwExtraInfo=None)
+                ),
+            )
+        )
+        events.append(
+            _INPUT(
+                type=_INPUT_KEYBOARD,
+                union=_INPUT_UNION(
+                    ki=_KEYBDINPUT(
+                        wVk=0,
+                        wScan=code,
+                        dwFlags=_KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP,
+                        time=0,
+                        dwExtraInfo=None,
+                    )
+                ),
+            )
+        )
+    if events:
+        _send_inputs(events)
+
+
+def _resolve_vk(key_name: str) -> int:
+    normalized = key_name.strip().lower()
+    if normalized in _VK_MAP:
+        return _VK_MAP[normalized]
+    if len(normalized) == 1 and normalized.isalnum():
+        return ord(normalized.upper())
+    if normalized.startswith("f") and normalized[1:].isdigit():
+        fn = int(normalized[1:])
+        if 1 <= fn <= 12:
+            return 0x6F + fn
+    raise ValueError(f"Unsupported key in hotkey: {key_name!r}")
+
+
+def send_hotkey(keys: list[str]) -> None:
+    """Press and release a key combination (e.g. ['ctrl', 'c'])."""
+    if not IS_WINDOWS:
+        raise RuntimeError("send_hotkey is only available on Windows.")
+    vks = [_resolve_vk(k) for k in keys]
+    events = [
+        _INPUT(
+            type=_INPUT_KEYBOARD,
+            union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=vk, wScan=0, dwFlags=0, time=0, dwExtraInfo=None)),
+        )
+        for vk in vks
+    ]
+    for vk in reversed(vks):
+        events.append(
+            _INPUT(
+                type=_INPUT_KEYBOARD,
+                union=_INPUT_UNION(
+                    ki=_KEYBDINPUT(wVk=vk, wScan=0, dwFlags=_KEYEVENTF_KEYUP, time=0, dwExtraInfo=None)
+                ),
+            )
+        )
+    if events:
+        _send_inputs(events)
+        time.sleep(0.02)

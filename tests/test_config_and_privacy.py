@@ -1,0 +1,47 @@
+"""Tests for configuration loading and privacy blocklist."""
+
+from pathlib import Path
+
+from skyfall.config import SkyfallConfig
+from skyfall.privacy import check_window_privacy
+
+
+def test_config_loads_dotenv_and_env_override(tmp_path: Path, monkeypatch) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "SKYFALL_ROUTING_MODE=local",
+                "SKYFALL_OLLAMA_URL=http://192.168.0.62:11434/",
+                "SKYFALL_OLLAMA_MODEL=qwen3-vl:2b",
+                "SKYFALL_OLLAMA_KEEP_ALIVE=0",
+                "SKYFALL_ALLOW_UI_ACTIONS=true",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SKYFALL_GEMINI_MODEL", "gemini-2.5-pro")
+
+    cfg = SkyfallConfig.load(env_file)
+    assert cfg.routing_mode == "local"
+    assert cfg.ollama_url == "http://192.168.0.62:11434"
+    assert cfg.ollama_model == "qwen3-vl:2b"
+    assert cfg.ollama_keep_alive == 0
+    assert cfg.allow_ui_actions is True
+    assert cfg.gemini_model == "gemini-2.5-pro"
+
+
+def test_privacy_blocks_matching_window_or_process() -> None:
+    rules = ["1password", "bitwarden", "nubank"]
+
+    blocked = check_window_privacy("Vault - Bitwarden", "chrome.exe", rules)
+    assert blocked.allowed is False
+    assert blocked.matched_rule == "bitwarden"
+
+    blocked_proc = check_window_privacy("Login", "1Password.exe", rules)
+    assert blocked_proc.allowed is False
+    assert blocked_proc.matched_rule == "1password"
+
+    allowed = check_window_privacy("README.md - Visual Studio Code", "Code.exe", rules)
+    assert allowed.allowed is True
+    assert allowed.matched_rule is None
