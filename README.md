@@ -15,7 +15,8 @@ Copiloto visual sob demanda para Windows integrado ao ecossistema **Ollama (VLM 
   - **Nível 1 (Ferramentas seguras):** `copy_to_clipboard`, `open_url` (somente `http`/`https`), `open_path` (somente diretórios liberados em `SKYFALL_ALLOWED_OPEN_PATHS`).
   - **Nível 2 (Controle de UI via Win32 `SendInput`, opt-in):** `click`, `scroll`, `type_text`, `hotkey` com `SKYFALL_ALLOW_UI_ACTIONS=true` e modos `off | confirm | live` + parada de emergência (**`Esc` 2x** em até 1 segundo).
 - **Ponte LAN (`skyfall/bridge.py`):** cliente WebSocket com token (`SKYFALL_SERVER_TOKEN`) para responder pedidos de screenshot / extração focada vindos do `macbot_server`.
-- **Bandeja do Windows (`skyfall/tray.py`):** ícone na bandeja + atalho global (`Ctrl+Alt+S`) + janela rápida de prompt, gravação de voz opcional e confirmação de ações.
+- **Bandeja do Windows (`skyfall/tray.py`):** ícone na bandeja + atalho rápido (`Ctrl+Alt+S` para prompt/voz) + atalho direto de voz (`Ctrl+Alt+V`: 1º toque captura a tela e começa a gravar áudio; 2º toque envia áudio + screenshot).
+- **Voz + Screenshot (`skyfall/audio.py`):** grava WAV 16 kHz mono e funciona de dois jeitos — via Faster-Whisper do servidor (`SKYFALL_STT_URL`, alimentando o Ollama local ou Gemini) **ou** enviando áudio + imagem direto para o Gemini multimodal (sem precisar de STT separado).
 
 ## Instalação rápida
 
@@ -41,7 +42,11 @@ Edite o `.env` com o IP do seu servidor Ollama (`http://192.168.0.62:11434`), su
 # Capturar e salvar nota Markdown + print na pasta da secretária
 .\.venv\Scripts\python.exe -m skyfall.cli note "Anota esse código e cria tarefas"
 
-# Iniciar na bandeja do Windows (com atalho global Ctrl+Alt+S)
+# Capturar tela + gravar áudio (Enter para parar ou --seconds 5) e responder/anotar/agir
+.\.venv\Scripts\python.exe -m skyfall.cli voice
+.\.venv\Scripts\python.exe -m skyfall.cli voice --seconds 5 --save-note
+
+# Iniciar na bandeja do Windows (Ctrl+Alt+S prompt | Ctrl+Alt+V voz+tela)
 .\.venv\Scripts\python.exe -m skyfall.cli tray
 
 # Rodar apenas o cliente WebSocket para o macbot_server

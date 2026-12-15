@@ -10,6 +10,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field
 
+from skyfall.audio import transcribe_via_server
 from skyfall.capture import CapturedFrame
 from skyfall.config import RoutingMode, SkyfallConfig
 
@@ -94,6 +95,7 @@ class SkyfallDecision(BaseModel):
     vlm_width: int = 0
     vlm_height: int = 0
     escalated_from_local: bool = False
+    transcribed_prompt: str | None = None
 
 
 def should_prefer_cloud(prompt: str, config: SkyfallConfig) -> bool:
@@ -192,8 +194,9 @@ def call_gemini_vlm(
     prompt: str,
     config: SkyfallConfig,
     system_prompt: str = _SYSTEM_PROMPT,
+    audio_wav: bytes | None = None,
 ) -> SkyfallDecision:
-    """Send a higher-resolution screenshot + prompt to Google Gemini API (BYOK)."""
+    """Send screenshot (+ optional WAV audio) + prompt to Google Gemini API (BYOK)."""
     if not config.gemini_api_key:
         raise RuntimeError("SKYFALL_GEMINI_API_KEY não configurada.")
 
@@ -202,11 +205,23 @@ def call_gemini_vlm(
         quality=max(config.image_quality, 90),
     )
     img_b64 = base64.b64encode(img_bytes).decode("ascii")
+    effective_prompt = prompt.strip() or (
+        "Ouça o áudio anexo com a instrução do usuário e analise o screenshot para responder, "
+        "anotar ou propor ações conforme solicitado."
+    )
     user_context = (
         f"Janela ativa: {frame.active_window or 'desconhecida'} "
         f"({frame.process_name or 'processo desconhecido'})\n"
-        f"Pedido: {prompt}"
+        f"Pedido: {effective_prompt}"
     )
+
+    user_parts: list[dict[str, Any]] = [
+        {"text": user_context},
+        {"inline_data": {"mime_type": mime_type, "data": img_b64}},
+    ]
+    if audio_wav:
+        audio_b64 = base64.b64encode(audio_wav).decode("ascii")
+        user_parts.append({"inline_data": {"mime_type": "audio/wav", "data": audio_b64}})
 
     endpoint = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -214,15 +229,7 @@ def call_gemini_vlm(
     )
     body = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
-        "contents": [
-            {
-                "role": "user",
-                "parts": [
-                    {"text": user_context},
-                    {"inline_data": {"mime_type": mime_type, "data": img_b64}},
-                ],
-            }
-        ],
+        "contents": [{"role": "user", "parts": user_parts}],
         "generationConfig": {"response_mime_type": "application/json"},
     }
 
@@ -248,34 +255,64 @@ def route_visual_query(
     prompt: str,
     config: SkyfallConfig,
     mode_override: RoutingMode | None = None,
+    audio_wav: bytes | None = None,
 ) -> SkyfallDecision:
-    """Route a visual request across local Ollama and cloud Gemini with automatic fallback."""
+    """Route a visual (+ optional voice audio) request across local Ollama and cloud Gemini."""
     effective_mode = mode_override or config.routing_mode
+    resolved_prompt = prompt.strip()
+    transcribed: str | None = None
+
+    if audio_wav:
+        if config.stt_url:
+            transcribed = transcribe_via_server(audio_wav, config.stt_url)
+            resolved_prompt = (
+                f"{resolved_prompt}\n{transcribed}".strip() if resolved_prompt else transcribed
+            )
+        elif effective_mode != "local" and config.gemini_api_key:
+            # Multimodal audio + screenshot directly in Gemini without requiring an external STT server
+            return call_gemini_vlm(frame, resolved_prompt, config, audio_wav=audio_wav)
+        else:
+            raise RuntimeError(
+                "Para gravar áudio e rodar no Ollama local, configure SKYFALL_STT_URL "
+                "(Faster-Whisper do servidor) ou informe SKYFALL_GEMINI_API_KEY para áudio multimodal."
+            )
+
+    if not resolved_prompt:
+        resolved_prompt = "Resuma o que está na tela e destaque pontos importantes."
 
     if effective_mode == "cloud":
-        return call_gemini_vlm(frame, prompt, config)
+        decision = call_gemini_vlm(frame, resolved_prompt, config)
+        decision.transcribed_prompt = transcribed
+        return decision
 
     if effective_mode == "local":
-        return call_ollama_vlm(frame, prompt, config)
+        decision = call_ollama_vlm(frame, resolved_prompt, config)
+        decision.transcribed_prompt = transcribed
+        return decision
 
     # Auto hybrid routing
-    if should_prefer_cloud(prompt, config):
-        return call_gemini_vlm(frame, prompt, config)
+    if should_prefer_cloud(resolved_prompt, config):
+        decision = call_gemini_vlm(frame, resolved_prompt, config)
+        decision.transcribed_prompt = transcribed
+        return decision
 
     try:
-        local_decision = call_ollama_vlm(frame, prompt, config)
+        local_decision = call_ollama_vlm(frame, resolved_prompt, config)
+        local_decision.transcribed_prompt = transcribed
     except Exception as local_err:
         if config.gemini_api_key:
-            cloud_decision = call_gemini_vlm(frame, prompt, config)
+            cloud_decision = call_gemini_vlm(frame, resolved_prompt, config)
             cloud_decision.escalated_from_local = True
+            cloud_decision.transcribed_prompt = transcribed
             return cloud_decision
         raise RuntimeError(
             f"Falha ao consultar Ollama ({config.ollama_url}): {local_err}"
         ) from local_err
 
     if local_decision.needs_cloud_escalation and config.gemini_api_key:
-        cloud_decision = call_gemini_vlm(frame, prompt, config)
+        cloud_decision = call_gemini_vlm(frame, resolved_prompt, config)
         cloud_decision.escalated_from_local = True
+        cloud_decision.transcribed_prompt = transcribed
         return cloud_decision
 
     return local_decision

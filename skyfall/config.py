@@ -72,6 +72,7 @@ class SkyfallConfig(BaseModel):
     image_quality: int = 85
 
     hotkey: str = "<ctrl>+<alt>+s"
+    voice_hotkey: str = "<ctrl>+<alt>+v"
     privacy_blocklist: list[str] = Field(
         default_factory=lambda: [
             "1password",
@@ -127,6 +128,7 @@ class SkyfallConfig(BaseModel):
             cloud_max_image_px=int(get("SKYFALL_CLOUD_MAX_IMAGE_PX", "1920") or "1920"),
             image_quality=int(get("SKYFALL_IMAGE_QUALITY", "85") or "85"),
             hotkey=get("SKYFALL_HOTKEY", "<ctrl>+<alt>+s") or "<ctrl>+<alt>+s",
+            voice_hotkey=get("SKYFALL_VOICE_HOTKEY", "<ctrl>+<alt>+v") or "<ctrl>+<alt>+v",
             privacy_blocklist=_parse_csv(
                 get("SKYFALL_PRIVACY_BLOCKLIST"),
                 [
