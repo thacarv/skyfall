@@ -15,9 +15,9 @@ from pynput import keyboard
 
 from skyfall.actions import EmergencyStopWatcher
 from skyfall.app import SkyfallRunResult, run_visual_turn
-from skyfall.audio import HoldToTalkRecorder, transcribe_via_server
+from skyfall.audio import HoldToTalkRecorder
 from skyfall.bridge import run_bridge_client
-from skyfall.capture import capture_frame
+from skyfall.capture import CapturedFrame, capture_frame
 from skyfall.config import ActionMode, RoutingMode, SkyfallConfig
 from skyfall.privacy import PrivacyBlockedError
 from skyfall.router import ProposedAction
@@ -46,6 +46,10 @@ class SkyfallTrayApp:
         self._icon: pystray.Icon | None = None
         self._bridge_thread: threading.Thread | None = None
         self._prompt_lock = threading.Lock()
+        self._voice_lock = threading.Lock()
+        self._voice_recorder = HoldToTalkRecorder()
+        self._voice_recording = False
+        self._voice_frame: CapturedFrame | None = None
 
     def _set_routing_mode(self, mode: RoutingMode) -> Any:
         def _handler(icon: pystray.Icon, item: pystray.MenuItem) -> None:
@@ -81,26 +85,72 @@ class SkyfallTrayApp:
         finally:
             self._prompt_lock.release()
 
-    def _open_prompt_window(self) -> None:
+    def _toggle_voice_capture(self) -> None:
+        """Toggle voice+screenshot recording: 1st press starts, 2nd press sends."""
+        with self._voice_lock:
+            if not self._voice_recording:
+                try:
+                    self._voice_frame = capture_frame(self.config)
+                    self._voice_recorder.start()
+                except PrivacyBlockedError as exc:
+                    self._show_tk_message("Skyfall — Privacidade", str(exc), is_error=False)
+                    return
+                except Exception as exc:
+                    self._show_tk_message("Skyfall — Erro na captura/áudio", str(exc), is_error=True)
+                    return
+
+                self._voice_recording = True
+                if self._icon is not None:
+                    self._icon.icon = _make_tray_icon("#EF4444")
+                    self._icon.title = (
+                        f"Skyfall — GRAVANDO VOZ (aperte {self.config.voice_hotkey} para enviar)"
+                    )
+                return
+
+            wav_bytes = self._voice_recorder.stop()
+            captured_frame = self._voice_frame
+            self._voice_frame = None
+            self._voice_recording = False
+            if self._icon is not None:
+                self._icon.icon = _make_tray_icon("#3B82F6")
+                self._icon.title = f"Skyfall ({self.routing_mode} | ações: {self.action_mode})"
+
+        if captured_frame is not None and self._prompt_lock.acquire(blocking=False):
+            try:
+                self._open_prompt_window(
+                    pre_captured_frame=captured_frame,
+                    pre_recorded_wav=wav_bytes,
+                )
+            finally:
+                self._prompt_lock.release()
+
+    def _show_tk_message(self, title: str, body: str, is_error: bool) -> None:
+        root = tk.Tk()
+        root.withdraw()
+        if is_error:
+            messagebox.showerror(title, body)
+        else:
+            messagebox.showwarning(title, body)
+        root.destroy()
+
+    def _open_prompt_window(
+        self,
+        pre_captured_frame: CapturedFrame | None = None,
+        pre_recorded_wav: bytes | None = None,
+    ) -> None:
         # Capture immediately when hotkey fires so the user doesn't capture the Skyfall popup itself
         try:
-            frame = capture_frame(self.config)
+            frame = pre_captured_frame or capture_frame(self.config)
         except PrivacyBlockedError as exc:
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showwarning("Skyfall — Privacidade", str(exc))
-            root.destroy()
+            self._show_tk_message("Skyfall — Privacidade", str(exc), is_error=False)
             return
         except Exception as exc:
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showerror("Skyfall — Erro na captura", str(exc))
-            root.destroy()
+            self._show_tk_message("Skyfall — Erro na captura", str(exc), is_error=True)
             return
 
         root = tk.Tk()
         root.title("Skyfall — Copiloto Visual & Secretária")
-        root.geometry("560x420")
+        root.geometry("580x440")
         root.attributes("-topmost", True)
 
         info_text = (
@@ -127,9 +177,7 @@ class SkyfallTrayApp:
         output_box = scrolledtext.ScrolledText(root, wrap="word", height=12, font=("Consolas", 10))
         output_box.pack(fill="both", expand=True, padx=12, pady=8)
 
-        recorder: HoldToTalkRecorder | None = None
-        if self.config.stt_url:
-            recorder = HoldToTalkRecorder()
+        recorder = HoldToTalkRecorder()
 
         def _confirm_action(action: ProposedAction) -> bool:
             return messagebox.askyesno(
@@ -143,7 +191,11 @@ class SkyfallTrayApp:
             if res.decision.escalated_from_local:
                 badge += " [escalado]"
             self.last_status = f"Último: {badge}"
-            lines = [f"[{badge} · {res.decision.model}]", "", res.decision.answer]
+            lines = [f"[{badge} · {res.decision.model}]"]
+            if res.decision.transcribed_prompt:
+                prompt_var.set(res.decision.transcribed_prompt)
+                lines.append(f"Voz transcrita: {res.decision.transcribed_prompt}")
+            lines.extend(["", res.decision.answer])
             if res.saved_note is not None:
                 lines.extend(["", f"Nota salva: {res.saved_note.note_path}"])
             if res.action_results:
@@ -153,16 +205,19 @@ class SkyfallTrayApp:
             output_box.delete("1.0", "end")
             output_box.insert("1.0", "\n".join(lines))
 
-        def _submit(_event: Any = None) -> None:
-            text = prompt_var.get().strip() or "Resuma o que está na tela e destaque pontos importantes."
+        def _run_turn(text: str, audio_wav: bytes | None = None) -> None:
             output_box.delete("1.0", "end")
-            output_box.insert("1.0", "Analisando screenshot...")
+            output_box.insert(
+                "1.0",
+                "Processando áudio + screenshot..." if audio_wav else "Analisando screenshot...",
+            )
 
             def _worker() -> None:
                 try:
                     res = run_visual_turn(
                         text,
                         self.config,
+                        audio_wav=audio_wav,
                         force_save_note=save_note_var.get(),
                         mode_override=self.routing_mode,
                         action_mode_override=self.action_mode,
@@ -172,35 +227,42 @@ class SkyfallTrayApp:
                     )
                     root.after(0, lambda: _show_result(res))
                 except Exception as exc:
-                    root.after(0, lambda: output_box.insert("end", f"\nErro: {exc}"))
+                    root.after(0, lambda err=exc: output_box.insert("end", f"\nErro: {err}"))
 
             threading.Thread(target=_worker, daemon=True).start()
+
+        def _submit(_event: Any = None) -> None:
+            text = prompt_var.get().strip() or "Resuma o que está na tela e destaque pontos importantes."
+            _run_turn(text)
 
         btn_send = tk.Button(controls, text="Enviar (Enter)", command=_submit)
         btn_send.pack(side="right")
 
-        if recorder is not None:
-            recording_state = {"active": False}
+        recording_state = {"active": False}
 
-            def _toggle_mic() -> None:
-                if not recording_state["active"]:
-                    recording_state["active"] = True
-                    btn_mic.config(text="Parar & Transcrever")
+        def _toggle_mic() -> None:
+            if not recording_state["active"]:
+                try:
                     recorder.start()
-                else:
-                    recording_state["active"] = False
-                    btn_mic.config(text="Gravar Voz")
-                    wav = recorder.stop()
-                    try:
-                        text = transcribe_via_server(wav, self.config.stt_url)
-                        prompt_var.set(text)
-                    except Exception as exc:
-                        messagebox.showerror("Skyfall — STT", str(exc), parent=root)
+                except Exception as exc:
+                    messagebox.showerror("Skyfall — Microfone", str(exc), parent=root)
+                    return
+                recording_state["active"] = True
+                btn_mic.config(text="Parar & Enviar Voz", bg="#FEE2E2")
+                output_box.delete("1.0", "end")
+                output_box.insert("1.0", "Gravando microfone... clique em 'Parar & Enviar Voz' ao terminar.")
+            else:
+                recording_state["active"] = False
+                btn_mic.config(text="Gravar Voz", bg="SystemButtonFace")
+                wav = recorder.stop()
+                _run_turn(prompt_var.get().strip(), audio_wav=wav)
 
-            btn_mic = tk.Button(controls, text="Gravar Voz", command=_toggle_mic)
-            btn_mic.pack(side="right", padx=6)
+        btn_mic = tk.Button(controls, text="Gravar Voz", command=_toggle_mic)
+        btn_mic.pack(side="right", padx=6)
 
         entry.bind("<Return>", _submit)
+        if pre_recorded_wav is not None:
+            root.after(50, lambda: _run_turn("", audio_wav=pre_recorded_wav))
         root.mainloop()
 
     def _start_bridge_thread(self) -> None:
@@ -226,7 +288,14 @@ class SkyfallTrayApp:
         self._start_bridge_thread()
 
         self._hotkey_listener = keyboard.GlobalHotKeys(
-            {self.config.hotkey: lambda: threading.Thread(target=self._trigger_capture_popup, daemon=True).start()}
+            {
+                self.config.hotkey: lambda: threading.Thread(
+                    target=self._trigger_capture_popup, daemon=True
+                ).start(),
+                self.config.voice_hotkey: lambda: threading.Thread(
+                    target=self._toggle_voice_capture, daemon=True
+                ).start(),
+            }
         )
         self._hotkey_listener.daemon = True
         self._hotkey_listener.start()
@@ -236,6 +305,10 @@ class SkyfallTrayApp:
                 f"Capturar Agora ({self.config.hotkey})",
                 lambda icon, item: threading.Thread(target=self._trigger_capture_popup, daemon=True).start(),
                 default=True,
+            ),
+            pystray.MenuItem(
+                f"Gravar Voz + Tela ({self.config.voice_hotkey})",
+                lambda icon, item: threading.Thread(target=self._toggle_voice_capture, daemon=True).start(),
             ),
             pystray.MenuItem("Abrir Pasta de Notas", self._open_notes_dir),
             pystray.Menu.SEPARATOR,

@@ -10,8 +10,10 @@ from pathlib import Path
 
 import httpx
 
-from skyfall.app import run_visual_turn
+from skyfall.app import SkyfallRunResult, run_visual_turn
+from skyfall.audio import HoldToTalkRecorder, record_fixed_seconds
 from skyfall.bridge import run_bridge_client
+from skyfall.capture import capture_frame
 from skyfall.config import SkyfallConfig
 from skyfall.privacy import PrivacyBlockedError
 from skyfall.win32_utils import get_foreground_window_info
@@ -68,10 +70,51 @@ def _build_parser() -> argparse.ArgumentParser:
         p.add_argument("--save-note", action="store_true", default=(name == "note"))
         p.add_argument("--json", action="store_true", help="Imprime saída estruturada em JSON")
 
-    sub.add_parser("tray", help="Inicia o ícone na bandeja do Windows + atalho global")
+    voice_p = sub.add_parser("voice", help="Captura 1 screenshot + grava áudio do microfone e executa")
+    voice_p.add_argument("--seconds", type=float, default=None, help="Duração fixa em segundos (ou Enter para parar)")
+    voice_p.add_argument("--prompt", default="", help="Contexto adicional em texto (opcional)")
+    voice_p.add_argument("--mode", choices=["auto", "local", "cloud"], default=None)
+    voice_p.add_argument("--target", choices=["screen", "window"], default=None)
+    voice_p.add_argument("--actions", choices=["off", "confirm", "live"], default=None)
+    voice_p.add_argument("--save-note", action="store_true", default=False)
+    voice_p.add_argument("--json", action="store_true", help="Imprime saída estruturada em JSON")
+
+    sub.add_parser("tray", help="Inicia o ícone na bandeja do Windows + atalhos globais")
     sub.add_parser("bridge-listen", help="Conecta no macbot_server via WebSocket")
     sub.add_parser("doctor", help="Verifica ambiente, Ollama, Gemini e pasta de notas")
     return parser
+
+
+def _render_cli_result(res: SkyfallRunResult, as_json: bool) -> int:
+    if as_json:
+        payload = {
+            "provider": res.decision.provider,
+            "model": res.decision.model,
+            "escalated_from_local": res.decision.escalated_from_local,
+            "transcribed_prompt": res.decision.transcribed_prompt,
+            "answer": res.decision.answer,
+            "note_path": str(res.saved_note.note_path) if res.saved_note else None,
+            "screenshot_path": str(res.saved_note.screenshot_path) if res.saved_note else None,
+            "actions": [
+                {"type": a.action.type, "executed": a.executed, "status": a.status}
+                for a in res.action_results
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    badge = f"{res.decision.provider}:{res.decision.model}"
+    if res.decision.escalated_from_local:
+        badge += " (escalado do local)"
+    print(f"[{badge}]")
+    if res.decision.transcribed_prompt:
+        print(f"Voz: {res.decision.transcribed_prompt}")
+    print(res.decision.answer)
+    if res.saved_note:
+        print(f"\nNota salva em: {res.saved_note.note_path}")
+    for act in res.action_results:
+        print(f"Ação {act.action.type}: {act.status}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -92,6 +135,33 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(run_bridge_client(config))
         return 0
 
+    if args.command == "voice":
+        try:
+            frame = capture_frame(config, target=args.target)
+            if args.seconds is not None:
+                print(f"Gravando microfone por {args.seconds:.1f}s...")
+                wav_bytes = record_fixed_seconds(args.seconds)
+            else:
+                recorder = HoldToTalkRecorder()
+                recorder.start()
+                input("Gravando áudio + tela capturada... Pressione ENTER para enviar: ")
+                wav_bytes = recorder.stop()
+
+            res = run_visual_turn(
+                args.prompt,
+                config,
+                audio_wav=wav_bytes,
+                force_save_note=args.save_note,
+                mode_override=args.mode,
+                target_override=args.target,
+                action_mode_override=args.actions,
+                frame=frame,
+            )
+        except PrivacyBlockedError as exc:
+            print(f"[Privacidade] {exc}", file=sys.stderr)
+            return 2
+        return _render_cli_result(res, args.json)
+
     if args.command in {"ask", "note"}:
         try:
             res = run_visual_turn(
@@ -105,33 +175,7 @@ def main(argv: list[str] | None = None) -> int:
         except PrivacyBlockedError as exc:
             print(f"[Privacidade] {exc}", file=sys.stderr)
             return 2
-
-        if args.json:
-            payload = {
-                "provider": res.decision.provider,
-                "model": res.decision.model,
-                "escalated_from_local": res.decision.escalated_from_local,
-                "answer": res.decision.answer,
-                "note_path": str(res.saved_note.note_path) if res.saved_note else None,
-                "screenshot_path": str(res.saved_note.screenshot_path) if res.saved_note else None,
-                "actions": [
-                    {"type": a.action.type, "executed": a.executed, "status": a.status}
-                    for a in res.action_results
-                ],
-            }
-            print(json.dumps(payload, ensure_ascii=False, indent=2))
-            return 0
-
-        badge = f"{res.decision.provider}:{res.decision.model}"
-        if res.decision.escalated_from_local:
-            badge += " (escalado do local)"
-        print(f"[{badge}]")
-        print(res.decision.answer)
-        if res.saved_note:
-            print(f"\nNota salva em: {res.saved_note.note_path}")
-        for act in res.action_results:
-            print(f"Ação {act.action.type}: {act.status}")
-        return 0
+        return _render_cli_result(res, args.json)
 
     return 1
 

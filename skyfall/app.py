@@ -30,6 +30,7 @@ def run_visual_turn(
     prompt: str,
     config: SkyfallConfig,
     *,
+    audio_wav: bytes | None = None,
     force_save_note: bool = False,
     mode_override: RoutingMode | None = None,
     target_override: CaptureTarget | None = None,
@@ -40,14 +41,21 @@ def run_visual_turn(
 ) -> SkyfallRunResult:
     """Execute one on-demand Skyfall turn: capture -> route VLM -> save note -> safe actions."""
     captured = frame or capture_frame(config, target=target_override)
-    decision = route_visual_query(captured, prompt, config, mode_override=mode_override)
+    decision = route_visual_query(
+        captured,
+        prompt,
+        config,
+        mode_override=mode_override,
+        audio_wav=audio_wav,
+    )
 
+    note_prompt = decision.transcribed_prompt or prompt.strip() or "Comando por voz"
     saved_note: SavedNoteResult | None = None
     if force_save_note or decision.should_save_note:
         saved_note = save_secretary_note(
             config.notes_dir,
             captured,
-            prompt,
+            note_prompt,
             decision,
             assets_dir=config.assets_dir,
         )
