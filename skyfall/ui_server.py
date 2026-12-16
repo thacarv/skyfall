@@ -144,6 +144,15 @@ class SkyfallUiController:
         except OSError:
             return None
 
+    def _persist_env_setting(self, key: str, value: str) -> None:
+        if not self.watch_env:
+            return
+        try:
+            SkyfallConfig.update_dotenv_keys({key: value}, env_file=self._env_file)
+            self._dotenv_mtime = self._read_dotenv_mtime()
+        except OSError:
+            pass
+
     def _reload_config_if_changed(self) -> None:
         if not self.watch_env:
             return
@@ -807,6 +816,7 @@ class SkyfallUiController:
             mode = str(payload.get("mode", ""))
             if mode in {"auto", "local", "cloud"}:
                 self.routing_mode = mode  # type: ignore[assignment]
+                self._persist_env_setting("SKYFALL_ROUTING_MODE", mode)
                 if self.on_mode_sync is not None:
                     self.on_mode_sync(self.routing_mode, self.action_mode, self.capture_target)
             return
@@ -815,6 +825,7 @@ class SkyfallUiController:
             mode = str(payload.get("mode", ""))
             if mode in {"off", "confirm", "live"}:
                 self.action_mode = mode  # type: ignore[assignment]
+                self._persist_env_setting("SKYFALL_ACTION_MODE", mode)
                 if self.on_mode_sync is not None:
                     self.on_mode_sync(self.routing_mode, self.action_mode, self.capture_target)
             return
@@ -823,6 +834,7 @@ class SkyfallUiController:
             target = str(payload.get("target", ""))
             if target in {"screen", "window"}:
                 self.capture_target = target  # type: ignore[assignment]
+                self._persist_env_setting("SKYFALL_CAPTURE_TARGET", target)
                 if self.on_mode_sync is not None:
                     self.on_mode_sync(self.routing_mode, self.action_mode, self.capture_target)
             return
@@ -834,6 +846,7 @@ class SkyfallUiController:
                 return
             if 0.0 <= temp <= 2.0:
                 self.ollama_temperature = temp
+                self._persist_env_setting("SKYFALL_OLLAMA_TEMPERATURE", f"{temp:g}")
                 if self.on_mode_sync is not None:
                     self.on_mode_sync(self.routing_mode, self.action_mode, self.capture_target)
             return

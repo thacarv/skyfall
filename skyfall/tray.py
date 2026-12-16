@@ -93,9 +93,16 @@ def _make_tray_icon(badge_color: str = "#22D3EE", size: int = 64) -> Image.Image
 class SkyfallTrayApp:
     """Runs the Skyfall system tray icon, global hotkeys, visual HUD, and optional LAN bridge."""
 
-    def __init__(self, config: SkyfallConfig, *, use_hud: bool = True) -> None:
+    def __init__(
+        self,
+        config: SkyfallConfig,
+        *,
+        use_hud: bool = True,
+        env_file: Path | None = None,
+    ) -> None:
         self.config = config
         self.use_hud = use_hud
+        self._env_file = env_file
         self.routing_mode: RoutingMode = config.routing_mode
         self.action_mode: ActionMode = config.action_mode
         self.capture_target: CaptureTarget = config.capture_target
@@ -119,6 +126,7 @@ class SkyfallTrayApp:
                 config,
                 emergency_stop=self.emergency_stop,
                 watch_env=True,
+                env_file=env_file,
                 on_state_change=self._on_hud_state_change,
                 on_before_focus_hud=self._allow_hud_focus,
                 on_mode_sync=self._sync_modes_from_hud,
@@ -173,12 +181,21 @@ class SkyfallTrayApp:
         if self._icon is not None:
             self._quit(self._icon, None)
 
+    def _persist_setting(self, key: str, value: str) -> None:
+        try:
+            SkyfallConfig.update_dotenv_keys({key: value}, env_file=self._env_file)
+            if self.ui_controller is not None:
+                self.ui_controller._dotenv_mtime = self.ui_controller._read_dotenv_mtime()
+        except OSError:
+            pass
+
     def _set_routing_mode(self, mode: RoutingMode) -> Any:
         def _handler(icon: pystray.Icon, item: pystray.MenuItem) -> None:
             del icon, item
             self.routing_mode = mode
             if self.ui_controller is not None:
                 self.ui_controller.routing_mode = mode
+            self._persist_setting("SKYFALL_ROUTING_MODE", mode)
             self.last_status = f"Roteamento: {mode}"
             if self._icon is not None:
                 self._icon.title = f"Skyfall ({self.routing_mode} | ações: {self.action_mode})"
@@ -191,6 +208,7 @@ class SkyfallTrayApp:
             self.action_mode = mode
             if self.ui_controller is not None:
                 self.ui_controller.action_mode = mode
+            self._persist_setting("SKYFALL_ACTION_MODE", mode)
             self.last_status = f"Ações: {mode}"
             if self._icon is not None:
                 self._icon.title = f"Skyfall ({self.routing_mode} | ações: {self.action_mode})"
@@ -203,6 +221,7 @@ class SkyfallTrayApp:
             self.capture_target = target
             if self.ui_controller is not None:
                 self.ui_controller.capture_target = target
+            self._persist_setting("SKYFALL_CAPTURE_TARGET", target)
 
         return _handler
 
@@ -212,6 +231,7 @@ class SkyfallTrayApp:
             self.ollama_temperature = temp
             if self.ui_controller is not None:
                 self.ui_controller.ollama_temperature = temp
+            self._persist_setting("SKYFALL_OLLAMA_TEMPERATURE", f"{temp:g}")
 
         return _handler
 

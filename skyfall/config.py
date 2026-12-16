@@ -109,6 +109,38 @@ class SkyfallConfig(BaseModel):
         return cwd_env if cwd_env.is_file() else repo_env
 
     @classmethod
+    def update_dotenv_keys(
+        cls,
+        updates: dict[str, str],
+        env_file: Path | None = None,
+    ) -> Path:
+        """Update or append KEY=VALUE pairs in the resolved `.env`, preserving comments."""
+        dotenv_path = cls.resolve_dotenv_path(env_file)
+        existing_lines = (
+            dotenv_path.read_text(encoding="utf-8").splitlines()
+            if dotenv_path.is_file()
+            else []
+        )
+        seen: set[str] = set()
+        out_lines: list[str] = []
+        for raw_line in existing_lines:
+            stripped = raw_line.strip()
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                key = stripped.split("=", 1)[0].strip()
+                if key in updates:
+                    if key not in seen:
+                        out_lines.append(f"{key}={updates[key]}")
+                        seen.add(key)
+                    continue
+            out_lines.append(raw_line)
+        for key, value in updates.items():
+            if key not in seen:
+                out_lines.append(f"{key}={value}")
+        dotenv_path.parent.mkdir(parents=True, exist_ok=True)
+        dotenv_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        return dotenv_path
+
+    @classmethod
     def load(cls, env_file: Path | None = None) -> "SkyfallConfig":
         """Load configuration from `.env` (if present) overridden by process env vars."""
         dotenv_path = cls.resolve_dotenv_path(env_file)
@@ -139,7 +171,7 @@ class SkyfallConfig(BaseModel):
             ollama_temperature=float(get("SKYFALL_OLLAMA_TEMPERATURE", "0.65") or "0.65"),
             ollama_num_ctx=int(get("SKYFALL_OLLAMA_NUM_CTX", "6144") or "6144"),
             gemini_api_key=get("SKYFALL_GEMINI_API_KEY", "") or "",
-            gemini_model=get("SKYFALL_GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash",
+            gemini_model=get("SKYFALL_GEMINI_MODEL", "gemini-4-hydrogen") or "gemini-4-hydrogen",
             gemini_timeout_s=float(get("SKYFALL_GEMINI_TIMEOUT_S", "45") or "45"),
             notes_dir=notes_dir,
             assets_dir=assets_dir,

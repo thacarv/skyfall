@@ -53,3 +53,32 @@ def test_privacy_blocks_matching_window_or_process() -> None:
     allowed = check_window_privacy("README.md - Visual Studio Code", "Code.exe", rules)
     assert allowed.allowed is True
     assert allowed.matched_rule is None
+
+
+def test_update_dotenv_keys_preserves_comments_and_persists_reload(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# Comentário principal\n"
+        "SKYFALL_ROUTING_MODE=local\n"
+        "SKYFALL_OLLAMA_TEMPERATURE=0.65\n"
+        "SKYFALL_ROUTING_MODE=cloud\n",
+        encoding="utf-8",
+    )
+
+    SkyfallConfig.update_dotenv_keys(
+        {
+            "SKYFALL_ROUTING_MODE": "auto",
+            "SKYFALL_CAPTURE_TARGET": "screen",
+            "SKYFALL_OLLAMA_TEMPERATURE": "1",
+        },
+        env_file=env_file,
+    )
+
+    text = env_file.read_text(encoding="utf-8")
+    assert "# Comentário principal" in text
+    assert text.count("SKYFALL_ROUTING_MODE=") == 1
+
+    reloaded = SkyfallConfig.load(env_file)
+    assert reloaded.routing_mode == "auto"
+    assert reloaded.capture_target == "screen"
+    assert reloaded.ollama_temperature == 1.0
