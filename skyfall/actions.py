@@ -43,8 +43,13 @@ class ActionExecutionResult:
 class EmergencyStopWatcher:
     """Listens for Esc pressed twice within 1 second to halt live UI actions."""
 
-    def __init__(self, window_seconds: float = 1.0) -> None:
+    def __init__(
+        self,
+        window_seconds: float = 1.0,
+        on_double_esc: Callable[[], None] | None = None,
+    ) -> None:
         self.window_seconds = window_seconds
+        self.on_double_esc = on_double_esc
         self._triggered = threading.Event()
         self._last_esc = 0.0
         self._listener: keyboard.Listener | None = None
@@ -65,6 +70,11 @@ class EmergencyStopWatcher:
             now = time.monotonic()
             if now - self._last_esc <= self.window_seconds:
                 self._triggered.set()
+                if self.on_double_esc is not None:
+                    try:
+                        self.on_double_esc()
+                    except Exception:
+                        pass
             self._last_esc = now
 
     def start(self) -> None:
@@ -122,6 +132,45 @@ def _default_cli_confirm(action: ProposedAction) -> bool:
     return answer.strip().lower() in {"s", "sim", "y", "yes"}
 
 
+def check_action_gate(
+    action: ProposedAction,
+    mode: ActionMode,
+    config: SkyfallConfig,
+    emergency_stop: EmergencyStopWatcher | None = None,
+) -> ActionExecutionResult | None:
+    """Return a blocked ActionExecutionResult if safety gates forbid execution, else None."""
+    if mode == "off":
+        return ActionExecutionResult(action=action, executed=False, status="blocked:action_mode_off")
+    if emergency_stop is not None and emergency_stop.triggered:
+        return ActionExecutionResult(action=action, executed=False, status="halted:emergency_stop")
+    if action.type in UI_ACTIONS and not config.allow_ui_actions:
+        return ActionExecutionResult(
+            action=action,
+            executed=False,
+            status="blocked:ui_actions_disabled",
+        )
+    return None
+
+
+def evaluate_actions(
+    actions: list[ProposedAction],
+    config: SkyfallConfig,
+    action_mode_override: ActionMode | None = None,
+    emergency_stop: EmergencyStopWatcher | None = None,
+) -> tuple[list[ProposedAction], list[ActionExecutionResult]]:
+    """Split proposed actions into eligible (pending/executable) vs. blocked results."""
+    mode = action_mode_override or config.action_mode
+    eligible: list[ProposedAction] = []
+    blocked: list[ActionExecutionResult] = []
+    for action in actions:
+        gate_result = check_action_gate(action, mode, config, emergency_stop=emergency_stop)
+        if gate_result is not None:
+            blocked.append(gate_result)
+        else:
+            eligible.append(action)
+    return eligible, blocked
+
+
 def execute_actions(
     actions: list[ProposedAction],
     frame: CapturedFrame,
@@ -145,20 +194,9 @@ def execute_actions(
     results: list[ActionExecutionResult] = []
 
     for action in actions:
-        if emergency_stop is not None and emergency_stop.triggered:
-            results.append(
-                ActionExecutionResult(action=action, executed=False, status="halted:emergency_stop")
-            )
-            continue
-
-        if action.type in UI_ACTIONS and not config.allow_ui_actions:
-            results.append(
-                ActionExecutionResult(
-                    action=action,
-                    executed=False,
-                    status="blocked:ui_actions_disabled",
-                )
-            )
+        gate_result = check_action_gate(action, mode, config, emergency_stop=emergency_stop)
+        if gate_result is not None:
+            results.append(gate_result)
             continue
 
         if mode == "confirm" and not confirmer(action):

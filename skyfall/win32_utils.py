@@ -345,3 +345,104 @@ def send_hotkey(keys: list[str]) -> None:
     if events:
         _send_inputs(events)
         time.sleep(0.02)
+
+
+def allow_set_foreground_window(pid: int) -> None:
+    """Permit a child HUD process to focus itself when activated by a global hotkey."""
+    if not IS_WINDOWS or pid <= 0:
+        return
+    try:
+        ctypes.windll.user32.AllowSetForegroundWindow(ctypes.c_ulong(pid))
+    except Exception:
+        pass
+
+
+_JOB_HANDLE: int | None = None
+
+
+def assign_child_to_kill_job(pid: int) -> None:
+    """Bind a child process to a Windows Job Object so it exits if Python exits/crashes."""
+    global _JOB_HANDLE
+    if not IS_WINDOWS or pid <= 0:
+        return
+    import ctypes.wintypes as wt
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateJobObjectW.restype = wt.HANDLE
+    kernel32.OpenProcess.restype = wt.HANDLE
+
+    if _JOB_HANDLE is None:
+        class _BasicLimit(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wt.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wt.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wt.DWORD),
+                ("SchedulingClass", wt.DWORD),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _ExtendedLimit(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimit),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return
+        info = _ExtendedLimit()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            kernel32.CloseHandle(job)
+            return
+        _JOB_HANDLE = int(job)
+
+    PROCESS_SET_QUOTA = 0x0100
+    PROCESS_TERMINATE = 0x0001
+    proc = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, pid)
+    if proc:
+        try:
+            kernel32.AssignProcessToJobObject(wt.HANDLE(_JOB_HANDLE), proc)
+        finally:
+            kernel32.CloseHandle(proc)
+
+
+_SINGLE_INSTANCE_MUTEX: int | None = None
+
+
+def acquire_single_instance_mutex(name: str = "Global\\SkyfallDesktopSingleton") -> bool:
+    """Acquire a named Win32 mutex; return False if another instance already holds it."""
+    global _SINGLE_INSTANCE_MUTEX
+    if not IS_WINDOWS:
+        return True
+    import ctypes.wintypes as wt
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.restype = wt.HANDLE
+    handle = kernel32.CreateMutexW(None, True, name)
+    if not handle:
+        return True
+    ERROR_ALREADY_EXISTS = 183
+    if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(handle)
+        return False
+    _SINGLE_INSTANCE_MUTEX = int(handle)
+    return True

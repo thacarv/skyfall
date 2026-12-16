@@ -79,7 +79,20 @@ def _build_parser() -> argparse.ArgumentParser:
     voice_p.add_argument("--save-note", action="store_true", default=False)
     voice_p.add_argument("--json", action="store_true", help="Imprime saída estruturada em JSON")
 
-    sub.add_parser("tray", help="Inicia o ícone na bandeja do Windows + atalhos globais")
+    tray_p = sub.add_parser("tray", help="Inicia o ícone na bandeja do Windows + HUD flutuante + atalhos")
+    tray_p.add_argument(
+        "--classic-tk",
+        action="store_true",
+        default=False,
+        help="Usa o popup Tkinter clássico em vez do HUD visual em Flutter",
+    )
+    desktop_p = sub.add_parser("desktop", help="Inicia o Skyfall Desktop (bandeja + HUD visual Flutter)")
+    desktop_p.add_argument(
+        "--classic-tk",
+        action="store_true",
+        default=False,
+        help="Usa o popup Tkinter clássico em vez do HUD visual em Flutter",
+    )
     sub.add_parser("bridge-listen", help="Conecta no macbot_server via WebSocket")
     sub.add_parser("doctor", help="Verifica ambiente, Ollama, Gemini e pasta de notas")
     return parser
@@ -125,10 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         return _cmd_doctor(config)
 
-    if args.command == "tray":
+    if args.command in {"tray", "desktop"}:
         from skyfall.tray import SkyfallTrayApp
 
-        SkyfallTrayApp(config).run()
+        SkyfallTrayApp(config, use_hud=not args.classic_tk).run()
         return 0
 
     if args.command == "bridge-listen":
@@ -178,6 +191,18 @@ def main(argv: list[str] | None = None) -> int:
         return _render_cli_result(res, args.json)
 
     return 1
+
+
+def desktop_main() -> int:
+    """GUI entrypoint for `skyfall-desktop.exe` (runs without a console window)."""
+    if sys.stdout is None or sys.stderr is None:
+        log_path = Path(__file__).resolve().parent.parent / "skyfall-desktop.log"
+        log_fh = open(log_path, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = log_fh  # type: ignore[assignment]
+        if sys.stderr is None:
+            sys.stderr = log_fh  # type: ignore[assignment]
+    return main(["desktop"])
 
 
 if __name__ == "__main__":

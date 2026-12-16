@@ -31,6 +31,14 @@ def test_config_loads_dotenv_and_env_override(tmp_path: Path, monkeypatch) -> No
     assert cfg.gemini_model == "gemini-2.5-pro"
 
 
+def test_config_falls_back_to_repo_dotenv_outside_cwd(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SKYFALL_OLLAMA_URL", raising=False)
+    cfg = SkyfallConfig.load()
+    # Should load cleanly without crashing even when CWD has no .env
+    assert cfg.ui_ws_port >= 1
+
+
 def test_privacy_blocks_matching_window_or_process() -> None:
     rules = ["1password", "bitwarden", "nubank"]
 

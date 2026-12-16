@@ -50,17 +50,30 @@ class SkyfallConfig(BaseModel):
     ollama_model: str = "qwen3-vl:2b"
     ollama_keep_alive: str | int = 0
     ollama_timeout_s: float = 45.0
+    ollama_think: bool = False
+    ollama_temperature: float = Field(default=0.65, ge=0.0, le=2.0)
+    ollama_num_ctx: int = Field(default=6144, ge=0)
 
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-4-hydrogen"
     gemini_timeout_s: float = 45.0
 
     notes_dir: Path = Path("./notes")
     assets_dir: Path | None = None
+    auto_save_history: bool = False
+    history_dir: Path | None = None
+    history_retention_days: int = Field(default=30, ge=0)
+
+    @property
+    def resolved_history_dir(self) -> Path:
+        return self.history_dir or (self.notes_dir.parent / "screen-history")
 
     server_ws_url: str = ""
     server_token: str = ""
     stt_url: str = ""
+    ui_ws_port: int = Field(default=8766, ge=1, le=65535)
+    ui_executable: str = ""
+    home_hub_url: str = ""
 
     action_mode: ActionMode = "confirm"
     allow_ui_actions: bool = False
@@ -87,10 +100,18 @@ class SkyfallConfig(BaseModel):
         ]
     )
 
+    @staticmethod
+    def resolve_dotenv_path(env_file: Path | None = None) -> Path:
+        if env_file is not None:
+            return env_file
+        cwd_env = Path(".env")
+        repo_env = Path(__file__).resolve().parent.parent / ".env"
+        return cwd_env if cwd_env.is_file() else repo_env
+
     @classmethod
     def load(cls, env_file: Path | None = None) -> "SkyfallConfig":
         """Load configuration from `.env` (if present) overridden by process env vars."""
-        dotenv_path = env_file or Path(".env")
+        dotenv_path = cls.resolve_dotenv_path(env_file)
         file_env = _parse_dotenv(dotenv_path)
 
         def get(name: str, default: str | None = None) -> str | None:
@@ -104,6 +125,8 @@ class SkyfallConfig(BaseModel):
         notes_dir = Path(get("SKYFALL_NOTES_DIR", "./notes") or "./notes")
         assets_dir_raw = get("SKYFALL_ASSETS_DIR", "") or ""
         assets_dir = Path(assets_dir_raw) if assets_dir_raw else None
+        history_dir_raw = get("SKYFALL_HISTORY_DIR", "") or ""
+        history_dir = Path(history_dir_raw) if history_dir_raw else None
         allowed_paths_raw = _parse_csv(get("SKYFALL_ALLOWED_OPEN_PATHS"), [str(notes_dir)])
 
         return cls(
@@ -112,14 +135,23 @@ class SkyfallConfig(BaseModel):
             ollama_model=get("SKYFALL_OLLAMA_MODEL", "qwen3-vl:2b") or "qwen3-vl:2b",
             ollama_keep_alive=keep_alive,
             ollama_timeout_s=float(get("SKYFALL_OLLAMA_TIMEOUT_S", "45") or "45"),
+            ollama_think=_parse_bool(get("SKYFALL_OLLAMA_THINK"), False),
+            ollama_temperature=float(get("SKYFALL_OLLAMA_TEMPERATURE", "0.65") or "0.65"),
+            ollama_num_ctx=int(get("SKYFALL_OLLAMA_NUM_CTX", "6144") or "6144"),
             gemini_api_key=get("SKYFALL_GEMINI_API_KEY", "") or "",
             gemini_model=get("SKYFALL_GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash",
             gemini_timeout_s=float(get("SKYFALL_GEMINI_TIMEOUT_S", "45") or "45"),
             notes_dir=notes_dir,
             assets_dir=assets_dir,
+            auto_save_history=_parse_bool(get("SKYFALL_AUTO_SAVE_HISTORY"), False),
+            history_dir=history_dir,
+            history_retention_days=int(get("SKYFALL_HISTORY_RETENTION_DAYS", "30") or "30"),
             server_ws_url=get("SKYFALL_SERVER_WS_URL", "") or "",
             server_token=get("SKYFALL_SERVER_TOKEN", "") or "",
             stt_url=get("SKYFALL_STT_URL", "") or "",
+            ui_ws_port=int(get("SKYFALL_UI_WS_PORT", "8766") or "8766"),
+            ui_executable=get("SKYFALL_UI_EXECUTABLE", "") or "",
+            home_hub_url=(get("SKYFALL_HOME_HUB_URL", "") or "").rstrip("/"),
             action_mode=(get("SKYFALL_ACTION_MODE", "confirm") or "confirm"),  # type: ignore[arg-type]
             allow_ui_actions=_parse_bool(get("SKYFALL_ALLOW_UI_ACTIONS"), False),
             allowed_open_paths=[Path(p) for p in allowed_paths_raw],

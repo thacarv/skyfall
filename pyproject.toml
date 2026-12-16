@@ -31,5 +31,8 @@ dev = [
 [project.scripts]
 skyfall = "skyfall.cli:main"
 
+[project.gui-scripts]
+skyfall-desktop = "skyfall.cli:desktop_main"
+
 [tool.setuptools.packages.find]
 include = ["skyfall*"]
