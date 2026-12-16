@@ -220,3 +220,79 @@ def test_save_history_turn_ignores_placeholder_note_and_creates_new_if_deleted(t
         existing_note=first,
     )
     assert recreated.note_path.is_file()
+
+
+def test_transient_window_detection_skips_tray_and_hud_but_keeps_file_explorer() -> None:
+    from skyfall.win32_utils import ForegroundWindowInfo, _is_transient_window
+
+    tray_overflow = ForegroundWindowInfo("", "explorer.exe", (1200, 800, 1450, 960))
+    assert _is_transient_window(tray_overflow, "TopLevelWindowForOverflowXamlIsland") is True
+    assert _is_transient_window(tray_overflow, "NotifyIconOverflowWindow") is True
+    assert _is_transient_window(tray_overflow, "Shell_TrayWnd") is True
+    assert _is_transient_window(tray_overflow, "#32768") is True
+    assert _is_transient_window(tray_overflow, "Windows.UI.Core.CoreWindow") is True
+
+    hud_orb = ForegroundWindowInfo("Skyfall", "skyfall_desktop.exe", (1500, 900, 1600, 1000))
+    assert _is_transient_window(hud_orb, "FLUTTER_RUNNER_WIN32_WINDOW") is True
+
+    real_folder = ForegroundWindowInfo("skyfall", "explorer.exe", (100, 100, 1100, 800))
+    assert _is_transient_window(real_folder, "CabinetWClass") is False
+
+    editor = ForegroundWindowInfo("router.py - skyfall", "Code.exe", (0, 0, 1920, 1040))
+    assert _is_transient_window(editor, "Chrome_WidgetWin_1") is False
+
+
+def test_get_active_user_window_info_walks_z_order_skipping_overlays_and_cloaked(monkeypatch) -> None:
+    import types
+    from skyfall import win32_utils
+    from skyfall.win32_utils import ForegroundWindowInfo
+
+    # Fake Z-order: 100(tray) -> 101(toolwindow) -> 102(cloaked) -> 103(hud) -> 104(VS Code) -> 105(Progman)
+    z_next = {100: 101, 101: 102, 102: 103, 103: 104, 104: 105, 105: 0}
+    meta = {
+        100: (ForegroundWindowInfo("", "explorer.exe", (1200, 800, 1450, 960)), "TopLevelWindowForOverflowXamlIsland", 200),
+        101: (ForegroundWindowInfo("Tooltip", "Code.exe", (0, 0, 300, 100)), "ToolClass", 300),
+        102: (ForegroundWindowInfo("Hidden Desktop App", "chrome.exe", (0, 0, 1920, 1080)), "Chrome_WidgetWin_1", 400),
+        103: (ForegroundWindowInfo("Skyfall", "skyfall_desktop.exe", (1500, 900, 1600, 1000)), "FLUTTER", 500),
+        104: (ForegroundWindowInfo("main.py - skyfall", "Code.exe", (0, 0, 1920, 1040)), "Chrome_WidgetWin_1", 600),
+        105: (ForegroundWindowInfo("Program Manager", "explorer.exe", (0, 0, 1920, 1080)), "Progman", 200),
+    }
+    fg_state = {"hwnd": 100}
+
+    class FakeUser32:
+        def GetForegroundWindow(self):
+            return fg_state["hwnd"]
+
+        def GetTopWindow(self, _):
+            return 101
+
+        def IsWindow(self, hwnd):
+            return hwnd in meta
+
+        def IsWindowVisible(self, hwnd):
+            return hwnd in meta
+
+        def IsIconic(self, _hwnd):
+            return False
+
+        def GetWindowLongW(self, hwnd, _idx):
+            return 0x00000080 if hwnd == 101 else 0
+
+        def GetWindow(self, hwnd, _cmd):
+            return z_next.get(hwnd, 0)
+
+    fake_ctypes = types.SimpleNamespace(windll=types.SimpleNamespace(user32=FakeUser32()))
+    monkeypatch.setattr(win32_utils, "IS_WINDOWS", True)
+    monkeypatch.setattr(win32_utils, "_WIN32_TYPES_CONFIGURED", True)
+    monkeypatch.setattr(win32_utils, "ctypes", fake_ctypes)
+    monkeypatch.setattr(win32_utils, "set_dpi_aware", lambda: None)
+    monkeypatch.setattr(win32_utils, "_read_window_metadata", lambda hwnd: meta[hwnd])
+    monkeypatch.setattr(win32_utils, "_is_dwm_cloaked", lambda hwnd: hwnd == 102)
+
+    found = win32_utils.get_active_user_window_info()
+    assert found.process_name == "Code.exe"
+    assert found.title == "main.py - skyfall"
+
+    # Also verify dead foreground hwnd falls back to GetTopWindow(None)
+    fg_state["hwnd"] = 999
+    assert win32_utils.get_active_user_window_info().title == "main.py - skyfall"

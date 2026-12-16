@@ -141,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"tray", "desktop"}:
         from skyfall.tray import SkyfallTrayApp
 
-        SkyfallTrayApp(config, use_hud=not args.classic_tk).run()
+        SkyfallTrayApp(config, use_hud=not args.classic_tk, env_file=args.env).run()
         return 0
 
     if args.command == "bridge-listen":

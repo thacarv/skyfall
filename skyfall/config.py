@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+_DOTENV_LOCK = threading.Lock()
 
 RoutingMode = Literal["auto", "local", "cloud"]
 ActionMode = Literal["off", "confirm", "live"]
@@ -114,30 +118,50 @@ class SkyfallConfig(BaseModel):
         updates: dict[str, str],
         env_file: Path | None = None,
     ) -> Path:
-        """Update or append KEY=VALUE pairs in the resolved `.env`, preserving comments."""
-        dotenv_path = cls.resolve_dotenv_path(env_file)
-        existing_lines = (
-            dotenv_path.read_text(encoding="utf-8").splitlines()
-            if dotenv_path.is_file()
-            else []
-        )
-        seen: set[str] = set()
-        out_lines: list[str] = []
-        for raw_line in existing_lines:
-            stripped = raw_line.strip()
-            if stripped and not stripped.startswith("#") and "=" in stripped:
-                key = stripped.split("=", 1)[0].strip()
-                if key in updates:
-                    if key not in seen:
-                        out_lines.append(f"{key}={updates[key]}")
-                        seen.add(key)
-                    continue
-            out_lines.append(raw_line)
+        """Atomically update or append KEY=VALUE pairs in the resolved `.env`."""
         for key, value in updates.items():
-            if key not in seen:
-                out_lines.append(f"{key}={value}")
-        dotenv_path.parent.mkdir(parents=True, exist_ok=True)
-        dotenv_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+            if any(ch in key for ch in ("\r", "\n", "=")) or not key.strip():
+                raise ValueError(f"Invalid .env key: {key!r}")
+            if any(ch in value for ch in ("\r", "\n")):
+                raise ValueError(f"Invalid newline in .env value for {key!r}")
+
+        dotenv_path = cls.resolve_dotenv_path(env_file)
+        with _DOTENV_LOCK:
+            existing_lines = (
+                dotenv_path.read_text(encoding="utf-8").splitlines()
+                if dotenv_path.is_file()
+                else []
+            )
+            seen: set[str] = set()
+            out_lines: list[str] = []
+            for raw_line in existing_lines:
+                stripped = raw_line.strip()
+                if stripped and not stripped.startswith("#") and "=" in stripped:
+                    key = stripped.split("=", 1)[0].strip()
+                    if key in updates:
+                        if key not in seen:
+                            out_lines.append(f"{key}={updates[key]}")
+                            seen.add(key)
+                        continue
+                out_lines.append(raw_line)
+            for key, value in updates.items():
+                if key not in seen:
+                    out_lines.append(f"{key}={value}")
+            dotenv_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = "\n".join(out_lines) + "\n"
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".skyfall_env_", suffix=".tmp", dir=str(dotenv_path.parent)
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(payload)
+                os.replace(tmp_name, dotenv_path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         return dotenv_path
 
     @classmethod

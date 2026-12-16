@@ -34,7 +34,7 @@ from skyfall.notes import (
 )
 from skyfall.privacy import PrivacyBlockedError
 from skyfall.router import ProposedAction
-from skyfall.win32_utils import IS_WINDOWS, copy_to_clipboard, get_foreground_window_info
+from skyfall.win32_utils import IS_WINDOWS, copy_to_clipboard, is_foreground_transient
 
 HudState = Literal[
     "idle",
@@ -144,12 +144,24 @@ class SkyfallUiController:
         except OSError:
             return None
 
+    def _sync_dotenv_mtime(self) -> None:
+        self._dotenv_mtime = self._read_dotenv_mtime()
+
+    def notify_dotenv_synced(self) -> None:
+        """Thread-safe mtime refresh after an external component (e.g. tray) updates `.env`."""
+        if not self.watch_env:
+            return
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._sync_dotenv_mtime)
+        else:
+            self._sync_dotenv_mtime()
+
     def _persist_env_setting(self, key: str, value: str) -> None:
         if not self.watch_env:
             return
         try:
             SkyfallConfig.update_dotenv_keys({key: value}, env_file=self._env_file)
-            self._dotenv_mtime = self._read_dotenv_mtime()
+            self._sync_dotenv_mtime()
         except OSError:
             pass
 
@@ -262,10 +274,9 @@ class SkyfallUiController:
             else:
                 await asyncio.sleep(0.05)
 
-        # Guard against DWM still reporting the HUD window for a moment after hide
-        for _ in range(10):
-            fg = await asyncio.to_thread(get_foreground_window_info)
-            if fg.process_name.casefold() != "skyfall_desktop.exe":
+        # Guard against DWM/shell still showing the HUD or tray overflow popup for a moment
+        for _ in range(12):
+            if not await asyncio.to_thread(is_foreground_transient):
                 break
             await asyncio.sleep(0.025)
 

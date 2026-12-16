@@ -10,7 +10,7 @@ from PIL import Image, ImageGrab
 
 from skyfall.config import CaptureTarget, SkyfallConfig
 from skyfall.privacy import PrivacyBlockedError, check_window_privacy
-from skyfall.win32_utils import get_foreground_window_info, set_dpi_aware
+from skyfall.win32_utils import get_active_user_window_info, set_dpi_aware
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ def capture_frame(
 ) -> CapturedFrame:
     """Capture 1 frame of the screen or active window after checking privacy rules."""
     set_dpi_aware()
-    fg = get_foreground_window_info()
+    fg = get_active_user_window_info()
 
     if not bypass_privacy:
         privacy = check_window_privacy(fg.title, fg.process_name, config.privacy_blocklist)

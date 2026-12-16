@@ -82,3 +82,13 @@ def test_update_dotenv_keys_preserves_comments_and_persists_reload(tmp_path: Pat
     assert reloaded.routing_mode == "auto"
     assert reloaded.capture_target == "screen"
     assert reloaded.ollama_temperature == 1.0
+
+
+def test_update_dotenv_keys_rejects_newlines(tmp_path: Path) -> None:
+    import pytest
+
+    with pytest.raises(ValueError):
+        SkyfallConfig.update_dotenv_keys(
+            {"SKYFALL_ROUTING_MODE": "auto\nFAKE=1"},
+            env_file=tmp_path / ".env",
+        )

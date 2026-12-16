@@ -185,7 +185,7 @@ class SkyfallTrayApp:
         try:
             SkyfallConfig.update_dotenv_keys({key: value}, env_file=self._env_file)
             if self.ui_controller is not None:
-                self.ui_controller._dotenv_mtime = self.ui_controller._read_dotenv_mtime()
+                self.ui_controller.notify_dotenv_synced()
         except OSError:
             pass
 

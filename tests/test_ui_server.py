@@ -221,6 +221,36 @@ def test_ui_server_auth_text_turn_approve_reject_and_hub_guard(
     asyncio.run(scenario())
 
 
+def test_ui_server_persists_set_commands_when_watching_env(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SKYFALL_ROUTING_MODE=local\nSKYFALL_OLLAMA_TEMPERATURE=0.65\n",
+        encoding="utf-8",
+    )
+    cfg = SkyfallConfig.load(env_file)
+
+    async def scenario() -> None:
+        ctrl = ui_server.SkyfallUiController(
+            cfg, token="tok", watch_env=True, env_file=env_file
+        )
+        async with serve(ctrl.ws_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"type": "auth", "token": "tok"}))
+                _ = json.loads(await ws.recv())
+                await ws.send(json.dumps({"type": "set_routing_mode", "mode": "auto"}))
+                await ws.send(json.dumps({"type": "set_temperature", "temperature": 0.7}))
+                await asyncio.sleep(0.05)
+
+        reloaded = SkyfallConfig.load(env_file)
+        assert reloaded.routing_mode == "auto"
+        assert reloaded.ollama_temperature == 0.7
+        assert ctrl._dotenv_mtime == ctrl._read_dotenv_mtime()
+        await ctrl.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_ui_server_voice_toggle_and_inflight_cancel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -274,6 +304,36 @@ def test_ui_server_voice_toggle_and_inflight_cancel(
     asyncio.run(scenario())
 
 
+def test_ui_server_persists_set_commands_when_watching_env(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SKYFALL_ROUTING_MODE=local\nSKYFALL_OLLAMA_TEMPERATURE=0.65\n",
+        encoding="utf-8",
+    )
+    cfg = SkyfallConfig.load(env_file)
+
+    async def scenario() -> None:
+        ctrl = ui_server.SkyfallUiController(
+            cfg, token="tok", watch_env=True, env_file=env_file
+        )
+        async with serve(ctrl.ws_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"type": "auth", "token": "tok"}))
+                _ = json.loads(await ws.recv())
+                await ws.send(json.dumps({"type": "set_routing_mode", "mode": "auto"}))
+                await ws.send(json.dumps({"type": "set_temperature", "temperature": 0.7}))
+                await asyncio.sleep(0.05)
+
+        reloaded = SkyfallConfig.load(env_file)
+        assert reloaded.routing_mode == "auto"
+        assert reloaded.ollama_temperature == 0.7
+        assert ctrl._dotenv_mtime == ctrl._read_dotenv_mtime()
+        await ctrl.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_ui_server_privacy_block_transitions_to_privacy_blocked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -297,6 +357,36 @@ def test_ui_server_privacy_block_transitions_to_privacy_blocked(
                 assert state_msg["state"] == "privacy_blocked"
                 assert "1Password" in state_msg["message"]
                 assert ctrl._current_frame is None
+
+    asyncio.run(scenario())
+
+
+def test_ui_server_persists_set_commands_when_watching_env(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SKYFALL_ROUTING_MODE=local\nSKYFALL_OLLAMA_TEMPERATURE=0.65\n",
+        encoding="utf-8",
+    )
+    cfg = SkyfallConfig.load(env_file)
+
+    async def scenario() -> None:
+        ctrl = ui_server.SkyfallUiController(
+            cfg, token="tok", watch_env=True, env_file=env_file
+        )
+        async with serve(ctrl.ws_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"type": "auth", "token": "tok"}))
+                _ = json.loads(await ws.recv())
+                await ws.send(json.dumps({"type": "set_routing_mode", "mode": "auto"}))
+                await ws.send(json.dumps({"type": "set_temperature", "temperature": 0.7}))
+                await asyncio.sleep(0.05)
+
+        reloaded = SkyfallConfig.load(env_file)
+        assert reloaded.routing_mode == "auto"
+        assert reloaded.ollama_temperature == 0.7
+        assert ctrl._dotenv_mtime == ctrl._read_dotenv_mtime()
+        await ctrl.shutdown()
 
     asyncio.run(scenario())
 
@@ -380,6 +470,36 @@ def test_ui_server_auto_saves_history_and_appends_followup(
     asyncio.run(scenario())
 
 
+def test_ui_server_persists_set_commands_when_watching_env(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SKYFALL_ROUTING_MODE=local\nSKYFALL_OLLAMA_TEMPERATURE=0.65\n",
+        encoding="utf-8",
+    )
+    cfg = SkyfallConfig.load(env_file)
+
+    async def scenario() -> None:
+        ctrl = ui_server.SkyfallUiController(
+            cfg, token="tok", watch_env=True, env_file=env_file
+        )
+        async with serve(ctrl.ws_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"type": "auth", "token": "tok"}))
+                _ = json.loads(await ws.recv())
+                await ws.send(json.dumps({"type": "set_routing_mode", "mode": "auto"}))
+                await ws.send(json.dumps({"type": "set_temperature", "temperature": 0.7}))
+                await asyncio.sleep(0.05)
+
+        reloaded = SkyfallConfig.load(env_file)
+        assert reloaded.routing_mode == "auto"
+        assert reloaded.ollama_temperature == 0.7
+        assert ctrl._dotenv_mtime == ctrl._read_dotenv_mtime()
+        await ctrl.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_ui_server_cancel_prevents_history_disk_write(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -425,6 +545,36 @@ def test_ui_server_cancel_prevents_history_disk_write(
     asyncio.run(scenario())
 
 
+def test_ui_server_persists_set_commands_when_watching_env(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SKYFALL_ROUTING_MODE=local\nSKYFALL_OLLAMA_TEMPERATURE=0.65\n",
+        encoding="utf-8",
+    )
+    cfg = SkyfallConfig.load(env_file)
+
+    async def scenario() -> None:
+        ctrl = ui_server.SkyfallUiController(
+            cfg, token="tok", watch_env=True, env_file=env_file
+        )
+        async with serve(ctrl.ws_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"type": "auth", "token": "tok"}))
+                _ = json.loads(await ws.recv())
+                await ws.send(json.dumps({"type": "set_routing_mode", "mode": "auto"}))
+                await ws.send(json.dumps({"type": "set_temperature", "temperature": 0.7}))
+                await asyncio.sleep(0.05)
+
+        reloaded = SkyfallConfig.load(env_file)
+        assert reloaded.routing_mode == "auto"
+        assert reloaded.ollama_temperature == 0.7
+        assert ctrl._dotenv_mtime == ctrl._read_dotenv_mtime()
+        await ctrl.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_ui_server_schedule_history_prune_respects_24h_and_sig_change(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -465,6 +615,36 @@ def test_ui_server_schedule_history_prune_respects_24h_and_sig_change(
         ctrl._schedule_history_prune()
         await asyncio.sleep(0.05)
         assert calls[-1] == (tmp_path / "h2", 15)
+        await ctrl.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_ui_server_persists_set_commands_when_watching_env(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SKYFALL_ROUTING_MODE=local\nSKYFALL_OLLAMA_TEMPERATURE=0.65\n",
+        encoding="utf-8",
+    )
+    cfg = SkyfallConfig.load(env_file)
+
+    async def scenario() -> None:
+        ctrl = ui_server.SkyfallUiController(
+            cfg, token="tok", watch_env=True, env_file=env_file
+        )
+        async with serve(ctrl.ws_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"type": "auth", "token": "tok"}))
+                _ = json.loads(await ws.recv())
+                await ws.send(json.dumps({"type": "set_routing_mode", "mode": "auto"}))
+                await ws.send(json.dumps({"type": "set_temperature", "temperature": 0.7}))
+                await asyncio.sleep(0.05)
+
+        reloaded = SkyfallConfig.load(env_file)
+        assert reloaded.routing_mode == "auto"
+        assert reloaded.ollama_temperature == 0.7
+        assert ctrl._dotenv_mtime == ctrl._read_dotenv_mtime()
         await ctrl.shutdown()
 
     asyncio.run(scenario())
@@ -530,6 +710,90 @@ def test_ui_server_skips_empty_answer_from_history_and_sets_temperature(
                 await ws.send(json.dumps({"type": "save_note"}))
                 await asyncio.sleep(0.05)
                 assert not (tmp_path / "notes").exists()
+        await ctrl.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_ui_server_persists_set_commands_when_watching_env(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SKYFALL_ROUTING_MODE=local\nSKYFALL_OLLAMA_TEMPERATURE=0.65\n",
+        encoding="utf-8",
+    )
+    cfg = SkyfallConfig.load(env_file)
+
+    async def scenario() -> None:
+        ctrl = ui_server.SkyfallUiController(
+            cfg, token="tok", watch_env=True, env_file=env_file
+        )
+        async with serve(ctrl.ws_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"type": "auth", "token": "tok"}))
+                _ = json.loads(await ws.recv())
+                await ws.send(json.dumps({"type": "set_routing_mode", "mode": "auto"}))
+                await ws.send(json.dumps({"type": "set_temperature", "temperature": 0.7}))
+                await asyncio.sleep(0.05)
+
+        reloaded = SkyfallConfig.load(env_file)
+        assert reloaded.routing_mode == "auto"
+        assert reloaded.ollama_temperature == 0.7
+        assert ctrl._dotenv_mtime == ctrl._read_dotenv_mtime()
+        await ctrl.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_ui_server_capture_silently_waits_for_transient_tray_popup(monkeypatch) -> None:
+    checks = iter([True, True, False])
+    captured_targets: list[str] = []
+
+    monkeypatch.setattr(ui_server, "is_foreground_transient", lambda: next(checks, False))
+
+    def fake_capture(config, target=None):
+        captured_targets.append(target or config.capture_target)
+        return _sample_frame()
+
+    monkeypatch.setattr(ui_server, "capture_frame", fake_capture)
+
+    async def scenario() -> None:
+        cfg = SkyfallConfig(capture_target="window")
+        ctrl = ui_server.SkyfallUiController(cfg, token="tok")
+        frame = await ctrl._capture_silently()
+        assert frame is not None
+        assert frame.process_name == "Code.exe"
+        assert captured_targets == ["window"]
+        await ctrl.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_ui_server_persists_set_commands_when_watching_env(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SKYFALL_ROUTING_MODE=local\nSKYFALL_OLLAMA_TEMPERATURE=0.65\n",
+        encoding="utf-8",
+    )
+    cfg = SkyfallConfig.load(env_file)
+
+    async def scenario() -> None:
+        ctrl = ui_server.SkyfallUiController(
+            cfg, token="tok", watch_env=True, env_file=env_file
+        )
+        async with serve(ctrl.ws_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                await ws.send(json.dumps({"type": "auth", "token": "tok"}))
+                _ = json.loads(await ws.recv())
+                await ws.send(json.dumps({"type": "set_routing_mode", "mode": "auto"}))
+                await ws.send(json.dumps({"type": "set_temperature", "temperature": 0.7}))
+                await asyncio.sleep(0.05)
+
+        reloaded = SkyfallConfig.load(env_file)
+        assert reloaded.routing_mode == "auto"
+        assert reloaded.ollama_temperature == 0.7
+        assert ctrl._dotenv_mtime == ctrl._read_dotenv_mtime()
         await ctrl.shutdown()
 
     asyncio.run(scenario())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -10,6 +11,37 @@ from dataclasses import dataclass
 import psutil
 
 IS_WINDOWS = sys.platform == "win32"
+
+# Ephemeral popups that should settle/close before taking a screenshot
+_EPHEMERAL_OVERLAY_CLASSES = frozenset(
+    {
+        "#32768",  # Win32 popup context menu (pystray)
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "TaskListThumbnailWnd",
+        "XamlExplorerHostWindow",
+    }
+)
+# Permanent taskbar/tray chrome skipped in Z-order walk without waiting 300ms
+_PERMANENT_SHELL_CLASSES = frozenset(
+    {
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "TrayNotifyWnd",
+    }
+)
+_TRANSIENT_SHELL_CLASSES = _EPHEMERAL_OVERLAY_CLASSES | _PERMANENT_SHELL_CLASSES
+_SHELL_OVERLAY_PROCESSES = frozenset(
+    {
+        "explorer.exe",
+        "shellexperiencehost.exe",
+        "searchhost.exe",
+        "startmenuexperiencehost.exe",
+        "textinputhost.exe",
+    }
+)
+_DESKTOP_SHELL_CLASSES = frozenset({"Progman", "WorkerW"})
+_WIN32_TYPES_CONFIGURED = False
 
 
 @dataclass(frozen=True)
@@ -19,6 +51,52 @@ class ForegroundWindowInfo:
     title: str
     process_name: str
     rect: tuple[int, int, int, int] | None
+
+
+def _ensure_win32_argtypes() -> None:
+    """Declare explicit 64-bit safe HWND argtypes/restypes for user32 and dwmapi."""
+    global _WIN32_TYPES_CONFIGURED
+    if _WIN32_TYPES_CONFIGURED or not IS_WINDOWS:
+        return
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetTopWindow.argtypes = [wintypes.HWND]
+    user32.GetTopWindow.restype = wintypes.HWND
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = wintypes.LONG
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+    except Exception:
+        pass
+    _WIN32_TYPES_CONFIGURED = True
 
 
 def set_dpi_aware() -> None:
@@ -36,28 +114,54 @@ def set_dpi_aware() -> None:
             pass
 
 
-def get_foreground_window_info() -> ForegroundWindowInfo:
-    """Return title, process name, and bounding rect of the active Windows window."""
-    if not IS_WINDOWS:
-        return ForegroundWindowInfo(title="", process_name="", rect=None)
+def _is_ephemeral_overlay(
+    info: ForegroundWindowInfo,
+    class_name: str,
+    *,
+    pid: int = 0,
+) -> bool:
+    """Return True for short-lived popups/HUD windows expected to close before capture."""
+    proc = info.process_name.casefold()
+    if proc == "skyfall_desktop.exe" or (pid and pid == os.getpid()):
+        return True
+    if class_name in _EPHEMERAL_OVERLAY_CLASSES:
+        return True
+    return class_name == "Windows.UI.Core.CoreWindow" and proc in _SHELL_OVERLAY_PROCESSES
 
-    set_dpi_aware()
+
+def _is_transient_window(
+    info: ForegroundWindowInfo,
+    class_name: str,
+    *,
+    pid: int = 0,
+) -> bool:
+    """Return True for Skyfall's own windows and transient tray/taskbar/menu windows."""
+    if _is_ephemeral_overlay(info, class_name, pid=pid):
+        return True
+    return class_name in _PERMANENT_SHELL_CLASSES
+
+
+def _read_window_metadata(hwnd: int) -> tuple[ForegroundWindowInfo, str, int]:
+    """Read title, process name, rect, Win32 class name, and PID for `hwnd`."""
+    _ensure_win32_argtypes()
     user32 = ctypes.windll.user32
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return ForegroundWindowInfo(title="", process_name="", rect=None)
 
     length = user32.GetWindowTextLengthW(hwnd)
     buf = ctypes.create_unicode_buffer(length + 1)
     user32.GetWindowTextW(hwnd, buf, length + 1)
     title = buf.value or ""
 
-    pid = ctypes.c_ulong()
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    cls_buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, cls_buf, 256)
+    class_name = cls_buf.value or ""
+
+    pid_val = ctypes.c_ulong()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
+    pid = int(pid_val.value or 0)
     process_name = ""
-    if pid.value:
+    if pid:
         try:
-            process_name = psutil.Process(pid.value).name()
+            process_name = psutil.Process(pid).name()
         except Exception:
             process_name = ""
 
@@ -75,7 +179,97 @@ def get_foreground_window_info() -> ForegroundWindowInfo:
         if rect_struct.right > rect_struct.left and rect_struct.bottom > rect_struct.top:
             rect = (rect_struct.left, rect_struct.top, rect_struct.right, rect_struct.bottom)
 
-    return ForegroundWindowInfo(title=title, process_name=process_name, rect=rect)
+    return ForegroundWindowInfo(title=title, process_name=process_name, rect=rect), class_name, pid
+
+
+def _is_dwm_cloaked(hwnd: int) -> bool:
+    """Return True if DWM considers `hwnd` cloaked (e.g. another virtual desktop)."""
+    _ensure_win32_argtypes()
+    try:
+        cloaked = ctypes.c_int(0)
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        return hr == 0 and cloaked.value != 0
+    except Exception:
+        return False
+
+
+def get_foreground_window_info() -> ForegroundWindowInfo:
+    """Return title, process name, and bounding rect of the active Windows window."""
+    if not IS_WINDOWS:
+        return ForegroundWindowInfo(title="", process_name="", rect=None)
+
+    set_dpi_aware()
+    _ensure_win32_argtypes()
+    hwnd = ctypes.windll.user32.GetForegroundWindow()
+    if not hwnd or not ctypes.windll.user32.IsWindow(hwnd):
+        return ForegroundWindowInfo(title="", process_name="", rect=None)
+    info, _, _ = _read_window_metadata(hwnd)
+    return info
+
+
+def is_foreground_transient() -> bool:
+    """Return True when the current foreground window is an ephemeral HUD or tray/menu popup."""
+    if not IS_WINDOWS:
+        return False
+    _ensure_win32_argtypes()
+    hwnd = ctypes.windll.user32.GetForegroundWindow()
+    if not hwnd or not ctypes.windll.user32.IsWindow(hwnd):
+        return False
+    info, class_name, pid = _read_window_metadata(hwnd)
+    return _is_ephemeral_overlay(info, class_name, pid=pid)
+
+
+def get_active_user_window_info() -> ForegroundWindowInfo:
+    """Return the user's active app window, skipping Skyfall HUD and tray/menu popups."""
+    if not IS_WINDOWS:
+        return ForegroundWindowInfo(title="", process_name="", rect=None)
+
+    set_dpi_aware()
+    _ensure_win32_argtypes()
+    user32 = ctypes.windll.user32
+    fg_hwnd = user32.GetForegroundWindow()
+
+    candidate = 0
+    if fg_hwnd and user32.IsWindow(fg_hwnd):
+        fg_info, fg_class, fg_pid = _read_window_metadata(fg_hwnd)
+        if (
+            fg_class
+            and not _is_transient_window(fg_info, fg_class, pid=fg_pid)
+            and fg_class not in _DESKTOP_SHELL_CLASSES
+        ):
+            return fg_info
+        GW_HWNDNEXT = 2
+        candidate = user32.GetWindow(fg_hwnd, GW_HWNDNEXT)
+    else:
+        # Foreground popup disappeared mid-query: scan top-down from Z-order root
+        candidate = user32.GetTopWindow(None)
+
+    # Walk Z-order behind the tray overflow / HUD to find the actual app window beneath
+    GW_HWNDNEXT = 2
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+
+    visited = 0
+    while candidate and visited < 128:
+        visited += 1
+        if user32.IsWindow(candidate) and user32.IsWindowVisible(candidate) and not user32.IsIconic(candidate):
+            ex_style = user32.GetWindowLongW(candidate, GWL_EXSTYLE)
+            if not (ex_style & WS_EX_TOOLWINDOW) and not _is_dwm_cloaked(candidate):
+                info, cls, pid = _read_window_metadata(candidate)
+                if (
+                    cls not in _DESKTOP_SHELL_CLASSES
+                    and not _is_transient_window(info, cls, pid=pid)
+                    and info.rect is not None
+                    and (info.rect[2] - info.rect[0]) >= 50
+                    and (info.rect[3] - info.rect[1]) >= 50
+                    and (info.title.strip() or info.process_name.strip())
+                ):
+                    return info
+        candidate = user32.GetWindow(candidate, GW_HWNDNEXT)
+
+    return ForegroundWindowInfo(title="Desktop", process_name="explorer.exe", rect=None)
 
 
 def copy_to_clipboard(text: str) -> None:
